@@ -1255,15 +1255,18 @@ async function generateWordDef() {
       },
       body: JSON.stringify({ word })
     });
-    if (!res.ok) {
-      const errBody = await res.text();
-      throw new Error('Edge function ' + res.status + ': ' + errBody);
-    }
-    let text = await res.text();
-    console.log('Edge function raw response:', text); // debug
+    let text = (await res.text()).trim();
     text = text.replace(/^```json\s*/i,'').replace(/^```\s*/i,'').replace(/```\s*$/i,'').trim();
-    if (!text || text === '{}') throw new Error('Empty response from Edge Function');
-    const info = JSON.parse(text);
+    let info = null;
+    try { info = text ? JSON.parse(text) : null; } catch (parseErr) { info = null; }
+    if (!res.ok || (info && info.error)) {
+      const detail = (info && info.error) || text || res.statusText || 'no details';
+      throw new Error('Edge function ' + res.status + ': ' + detail);
+    }
+    if (!info || !info.w || !info.def) {
+      console.error('Edge function returned:', text);
+      throw new Error('Empty response from Edge Function (status ' + res.status + '). Check the generate-word logs in Supabase.');
+    }
     _pendingWord = info;
     const exHtml = (info.ex||'').replace('{w}', '<strong>' + (info.w||'') + '</strong>');
     preview.innerHTML =
