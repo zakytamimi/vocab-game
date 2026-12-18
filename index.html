@@ -483,6 +483,8 @@ const LEVELS = [
 // ============================================================
 let currentLevel = 'A1';
 let currentTopic = null; // topic name within the level
+let currentPart = 0;     // which 5-word chunk of the topic
+const SECTION_SIZE = 5;  // words per section
 let currentMode = 'flashcard';
 let xp = 0;
 let streak = 0;
@@ -528,9 +530,33 @@ function topicsForLevel(level) {
   return Object.keys(VOCAB_RAW[level] || {});
 }
 
+function topicWords(level, topic) {
+  return (VOCAB_RAW[level] && VOCAB_RAW[level][topic]) || [];
+}
+
+// Each topic is split into sections of SECTION_SIZE words: "Business & Work 1", "... 2", ...
+function sectionsForLevel(level) {
+  const out = [];
+  topicsForLevel(level).forEach(topic => {
+    const arr = topicWords(level, topic);
+    const parts = Math.max(1, Math.ceil(arr.length / SECTION_SIZE));
+    for (let part = 0; part < parts; part++) {
+      out.push({ topic, part, name: parts > 1 ? `${topic} ${part + 1}` : topic,
+                 words: arr.slice(part * SECTION_SIZE, (part + 1) * SECTION_SIZE) });
+    }
+  });
+  return out;
+}
+
+function currentSectionName() {
+  const arr = topicWords(currentLevel, currentTopic);
+  return arr.length > SECTION_SIZE ? `${currentTopic} ${currentPart + 1}` : (currentTopic || '');
+}
+
 function wordsForCurrentSection() {
   if (!currentTopic) return [];
-  return (VOCAB_RAW[currentLevel] && VOCAB_RAW[currentLevel][currentTopic]) || [];
+  const arr = topicWords(currentLevel, currentTopic);
+  return arr.slice(currentPart * SECTION_SIZE, (currentPart + 1) * SECTION_SIZE);
 }
 
 function masteredCountInLevel(level) {
@@ -599,6 +625,7 @@ function selectLevel(id, isInit) {
   currentLevel = id;
   const topics = topicsForLevel(id);
   currentTopic = topics[0] || null;
+  currentPart = 0;
   buildLevelTrack();
   buildTopicGrid();
   if (!isInit) switchMode(currentMode);
@@ -609,24 +636,28 @@ function buildTopicGrid() {
   const grid = document.getElementById('topic-grid');
   const topics = topicsForLevel(currentLevel);
   document.getElementById('topic-label').textContent = `Topic Section · ${currentLevel}`;
-  grid.innerHTML = topics.map(topic => {
-    const arr = VOCAB_RAW[currentLevel][topic];
-    const mastered = masteredCountInTopic(currentLevel, topic);
-    const isActive = topic === currentTopic;
-    const done = mastered >= arr.length;
-    return `<div class="topic-card ${isActive ? 'active' : ''}" data-topic="${escapeHTML(topic)}">
+  // keep the selection valid if a topic shrank (e.g. My Words changed)
+  const maxPart = Math.max(0, Math.ceil(topicWords(currentLevel, currentTopic).length / SECTION_SIZE) - 1);
+  if (currentPart > maxPart) currentPart = maxPart;
+  grid.innerHTML = sectionsForLevel(currentLevel).map(sec => {
+    const arr = sec.words;
+    const mastered = arr.filter(item => masteredWords.has(currentLevel + '|' + sec.topic + '|' + item.w)).length;
+    const isActive = sec.topic === currentTopic && sec.part === currentPart;
+    const done = arr.length > 0 && mastered >= arr.length;
+    return `<div class="topic-card ${isActive ? 'active' : ''}" data-topic="${escapeHTML(sec.topic)}" data-part="${sec.part}">
       ${done ? '<span class="tc-check">✓</span>' : ''}
-      <div class="tc-name">${escapeHTML(topic)}</div>
+      <div class="tc-name">${escapeHTML(sec.name)}</div>
       <div class="tc-count">${mastered}/${arr.length} words</div>
     </div>`;
   }).join('');
   grid.querySelectorAll('.topic-card').forEach(card => {
-    card.addEventListener('click', () => selectTopic(card.dataset.topic));
+    card.addEventListener('click', () => selectTopic(card.dataset.topic, Number(card.dataset.part) || 0));
   });
 }
 
-function selectTopic(topic) {
+function selectTopic(topic, part = 0) {
   currentTopic = topic;
+  currentPart = part;
   buildTopicGrid();
   switchMode(currentMode);
 }
@@ -762,7 +793,7 @@ function renderFlashcards() {
 function drawFlashcard() {
   const area = document.getElementById('game-area');
   if (fcIndex >= fcDeck.length) {
-    area.innerHTML = endScreenHTML('🃏', 'Deck complete!', `You reviewed all ${fcDeck.length} words in "${currentTopic}".`, [
+    area.innerHTML = endScreenHTML('🃏', 'Deck complete!', `You reviewed all ${fcDeck.length} words in "${currentSectionName()}".`, [
       { val: fcDeck.length, lbl: 'Cards seen' },
       { val: xp, lbl: 'Total XP' },
     ], [
@@ -774,7 +805,7 @@ function drawFlashcard() {
   const item = fcDeck[fcIndex];
   const exampleHtml = escapeHTML(item.ex).replace('{w}', `<span class="em">${escapeHTML(item.w)}</span>`);
   area.innerHTML = `
-    <div class="fc-progress"><span>Card ${fcIndex + 1} of ${fcDeck.length}</span><span>${currentLevel} · ${escapeHTML(currentTopic)}</span></div>
+    <div class="fc-progress"><span>Card ${fcIndex + 1} of ${fcDeck.length}</span><span>${currentLevel} · ${escapeHTML(currentSectionName())}</span></div>
     <div class="flashcard-wrap">
       <div class="flashcard" id="flashcard">
         <div class="flashcard-inner" id="flashcard-inner">
@@ -854,7 +885,7 @@ function drawQuizQuestion() {
   const area = document.getElementById('game-area');
   if (quizIndex >= quizDeck.length) {
     const pct = Math.round((quizScore / quizDeck.length) * 100);
-    area.innerHTML = endScreenHTML(pct >= 70 ? '🏆' : '💪', pct >= 70 ? 'Nice work!' : 'Keep practicing!', `You scored ${quizScore} out of ${quizDeck.length} (${pct}%) on "${currentTopic}".`, [
+    area.innerHTML = endScreenHTML(pct >= 70 ? '🏆' : '💪', pct >= 70 ? 'Nice work!' : 'Keep practicing!', `You scored ${quizScore} out of ${quizDeck.length} (${pct}%) on "${currentSectionName()}".`, [
       { val: quizScore, lbl: 'Correct' },
       { val: pct + '%', lbl: 'Accuracy' },
       { val: xp, lbl: 'Total XP' },
@@ -971,7 +1002,7 @@ function drawSentenceFix() {
   const area = document.getElementById('game-area');
   if (sfIndex >= sfDeck.length) {
     const pct = Math.round((sfScore / sfDeck.length) * 100);
-    area.innerHTML = endScreenHTML(pct >= 70 ? '✍️' : '📝', pct >= 70 ? 'Great writing!' : 'Good attempt!', `You correctly completed ${sfScore} of ${sfDeck.length} sentences in "${currentTopic}".`, [
+    area.innerHTML = endScreenHTML(pct >= 70 ? '✍️' : '📝', pct >= 70 ? 'Great writing!' : 'Good attempt!', `You correctly completed ${sfScore} of ${sfDeck.length} sentences in "${currentSectionName()}".`, [
       { val: sfScore, lbl: 'Correct' },
       { val: pct + '%', lbl: 'Accuracy' },
       { val: xp, lbl: 'Total XP' },
@@ -1310,6 +1341,9 @@ function saveCustomWord() {
   if (!VOCAB_RAW[level][topic].find(w => w.w === _pendingWord.w))
     VOCAB_RAW[level][topic].push(_pendingWord);
   closeAddWordModal();
+  // show the new word right away: refresh level counts, section grid and total
+  document.getElementById('total-val').textContent = totalWordCount();
+  refreshProgressUI();
   const w = _pendingWord.w, lv = level;
   _pendingWord = null;
   const toast = document.createElement('div');
@@ -1501,6 +1535,7 @@ setTimeout(async () => {
   await loadCustomWordsFromSupabase();
   await loadProgressFromSupabase();
   // Re-render so newly loaded words/progress show up
+  document.getElementById('total-val').textContent = totalWordCount();
   refreshProgressUI();
 }, 800);
 </script>
