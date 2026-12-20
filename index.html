@@ -198,6 +198,24 @@
   }
   .aw-btn.primary { background: var(--accent, #6c7fff); color: #fff; }
   .aw-btn.secondary { background: var(--border, #ffffff12); color: var(--muted, #8b90a0); }
+  .aw-goto {
+    display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 8px;
+    background: var(--pill-bg, #6c7fff22); color: var(--accent, #6c7fff); border: 1px solid #6c7fff44;
+    font-family: 'Outfit', sans-serif; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .aw-goto:hover { background: #6c7fff33; }
+  .aw-toast {
+    position: fixed; bottom: 160px; left: 50%; transform: translateX(-50%); z-index: 300;
+    display: flex; align-items: center; gap: 12px; background: #12251e; border: 1px solid #34d39944;
+    color: #34d399; font-size: 13px; font-weight: 600; padding: 10px 14px 10px 18px; border-radius: 10px;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.35); max-width: calc(100vw - 32px);
+  }
+  .aw-toast button {
+    background: #34d39922; color: #34d399; border: 1px solid #34d39966; border-radius: 8px;
+    padding: 5px 10px; font-family: 'Outfit', sans-serif; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+  .topic-card.flash { animation: tc-flash 1.2s ease-out 2; }
+  @keyframes tc-flash { 0%,100% { box-shadow: none; } 40% { box-shadow: 0 0 0 3px var(--violet, #a78bfa); } }
 
   .flashcard-wrap { display: flex; justify-content: center; margin-bottom: 24px; }
   .flashcard {
@@ -1235,9 +1253,61 @@ function pronounceWord(word) {
 }
 
 // ============================================================
-// ADD WORD — Claude generates definition, example, CEFR level
+// ADD WORD — AI generates definition, example, CEFR level
 // ============================================================
 let _pendingWord = null;
+
+// Find a word anywhere in the library (built-in topics and My Words).
+// Returns { level, topic, part, item, sectionName } or null.
+function findWordInLibrary(word) {
+  const target = String(word || '').trim().toLowerCase();
+  if (!target) return null;
+  for (const lv of Object.keys(VOCAB_RAW)) {
+    for (const topic of Object.keys(VOCAB_RAW[lv] || {})) {
+      const arr = VOCAB_RAW[lv][topic] || [];
+      const idx = arr.findIndex(x => x && x.w && x.w.toLowerCase() === target);
+      if (idx >= 0) {
+        const part = Math.floor(idx / SECTION_SIZE);
+        const name = arr.length > SECTION_SIZE ? `${topic} ${part + 1}` : topic;
+        return { level: lv, topic, part, item: arr[idx], sectionName: name };
+      }
+    }
+  }
+  return null;
+}
+
+// Jump to a word: open its level + section and show its flashcard first.
+function goToWord(word) {
+  const found = findWordInLibrary(word);
+  if (!found) return;
+  closeAddWordModal();
+  document.querySelectorAll('.aw-toast').forEach(t => t.remove());
+  if (found.level !== currentLevel) selectLevel(found.level);
+  currentTopic = found.topic;
+  currentPart = found.part;
+  buildTopicGrid();
+  switchMode('flashcard');
+  const i = fcDeck.findIndex(x => x.w.toLowerCase() === found.item.w.toLowerCase());
+  if (i > 0) { [fcDeck[0], fcDeck[i]] = [fcDeck[i], fcDeck[0]]; fcIndex = 0; drawFlashcard(); }
+  const card = document.querySelector('.topic-card.active');
+  if (card) { card.classList.remove('flash'); void card.offsetWidth; card.classList.add('flash'); }
+  const area = document.getElementById('game-area');
+  if (area) area.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function soundBtnHTML(word) {
+  return '<button class="pronounce-btn" data-word="' + escapeHTML(word) +
+    '" onclick="event.stopPropagation();pronounceWord(this.dataset.word)" title="Hear pronunciation">&#128266;</button>';
+}
+
+// "Already in your library" message with sound + link to the word
+function alreadyInLibraryHTML(found) {
+  const where = found.topic === 'My Words ⭐' ? 'your My Words' : 'the library';
+  return '<div><span class="aw-word">' + escapeHTML(found.item.w) + '</span>' + soundBtnHTML(found.item.w) +
+    '<span class="aw-level">' + escapeHTML(found.level) + '</span></div>' +
+    '<div style="color:var(--amber)">&#9888; Already in ' + where + ': ' + escapeHTML(found.level) + ' &middot; ' + escapeHTML(found.sectionName) + '</div>' +
+    '<button class="aw-goto" data-word="' + escapeHTML(found.item.w) + '" onclick="goToWord(this.dataset.word)">Go to this word &rsaquo;</button>';
+}
 
 function openAddWordModal() {
   document.getElementById('add-word-modal').classList.add('show');
@@ -1260,13 +1330,10 @@ async function generateWordDef() {
   const saveRow = document.getElementById('aw-save-row');
   const genBtn  = document.getElementById('aw-gen-btn');
 
-  // Check duplicate BEFORE hitting the API
-  let existing = [];
-  try { existing = JSON.parse(localStorage.getItem('vocab-custom-words') || '[]'); } catch(e) {}
-  const isDupe = existing.find(c => c && c.w && c.w.toLowerCase() === word.toLowerCase());
-  if (isDupe) {
-    preview.innerHTML =
-      '<span style="color:var(--amber)">&#9888; <strong>"' + isDupe.w + '"</strong> is already in your My Words list (' + (isDupe.level||'') + ').</span>';
+  // Check the whole library (built-in + My Words) BEFORE hitting the API
+  const already = findWordInLibrary(word);
+  if (already) {
+    preview.innerHTML = alreadyInLibraryHTML(already);
     preview.classList.add('show');
     saveRow.style.display = 'none';
     return;
@@ -1298,10 +1365,17 @@ async function generateWordDef() {
       console.error('Edge function returned:', text);
       throw new Error('Empty response from Edge Function (status ' + res.status + '). Check the generate-word logs in Supabase.');
     }
+    // The AI may return the base form ("running" -> "run") that is already in the library
+    const alreadyBase = findWordInLibrary(info.w);
+    if (alreadyBase) {
+      preview.innerHTML = alreadyInLibraryHTML(alreadyBase);
+      saveRow.style.display = 'none';
+      return;
+    }
     _pendingWord = info;
     const exHtml = (info.ex||'').replace('{w}', '<strong>' + (info.w||'') + '</strong>');
     preview.innerHTML =
-      '<div><span class="aw-word">' + (info.w||'') + '</span>' +
+      '<div><span class="aw-word">' + (info.w||'') + '</span>' + soundBtnHTML(info.w || '') +
       '<span class="aw-level">' + (info.level||'') + '</span>' +
       ' <span style="font-size:12px;color:var(--muted)">' + (info.pos||'') + '</span>' +
       ' <span style="font-size:12px;color:var(--muted)">' + (info.phon||'') + '</span></div>' +
@@ -1346,11 +1420,17 @@ function saveCustomWord() {
   refreshProgressUI();
   const w = _pendingWord.w, lv = level;
   _pendingWord = null;
+  document.querySelectorAll('.aw-toast').forEach(t => t.remove());
   const toast = document.createElement('div');
-  toast.style.cssText = 'position:fixed;bottom:160px;left:50%;transform:translateX(-50%);background:#34d39922;border:1px solid #34d39944;color:#34d399;font-size:13px;font-weight:600;padding:10px 18px;border-radius:10px;z-index:300;pointer-events:none;';
-  toast.textContent = '\u2713 "' + w + '" added to My Words (' + lv + ')';
+  toast.className = 'aw-toast';
+  const msg = document.createElement('span');
+  msg.textContent = '\u2713 "' + w + '" added to My Words (' + lv + ')';
+  const go = document.createElement('button');
+  go.textContent = 'View word \u203a';
+  go.onclick = () => goToWord(w);
+  toast.append(msg, go);
   document.body.appendChild(toast);
-  setTimeout(() => toast.remove(), 2500);
+  setTimeout(() => toast.remove(), 6000);
 }
 
 // Load persisted custom words into VOCAB_RAW on startup
